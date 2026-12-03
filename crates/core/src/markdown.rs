@@ -261,11 +261,17 @@ impl Writer<'_> {
     fn block(&mut self, b: &Block, seq: u32) -> String {
         let text = inline(&b.text, &mut |k| self.object_link(k));
         let text = if !self.opts.file { text } else if b.kind == BlockKind::Text && b.text.is_empty() { BLANK.into() } else if text == BLANK { format!("\\{BLANK}") } else { hold_end(text) };
+        // An item of only a picture is written on the item's line (`- ![](a.png)`), as the reader takes it.
+        let pic = match b.children.first() {
+            Some(c) if b.kind.is_list() && b.text.is_empty() && c.children.is_empty() && matches!(c.kind, BlockKind::Image { .. }) => Some(self.block(c, 0)).filter(|s| !s.is_empty() && !s.contains('\n')),
+            _ => None,
+        };
+        let kids = if pic.is_some() { &b.children[1..] } else { &b.children[..] };
         let nested = |w: &mut Self, head: String| -> String {
-            if b.children.is_empty() {
+            if kids.is_empty() {
                 return head;
             }
-            format!("{head}\n{}", indent(&w.blocks(&b.children), "    "))
+            format!("{head}\n{}", indent(&w.blocks(kids), "    "))
         };
         // A centred paragraph of one equation is a display equation (`$$` on lines of its own, as read), one line or several.
         let lone = (b.kind == BlockKind::Text && b.align == Align::Center && b.text.text.chars().count() == 1)
@@ -273,6 +279,7 @@ impl Writer<'_> {
         let text = match lone { Some(src) => format!("$$\n{src}\n$$"), None => text };
         // A paragraph or item whose words open like another block would read back as that block.
         let text = if matches!(b.kind, BlockKind::Text | BlockKind::Bullet | BlockKind::Ordered { .. } | BlockKind::Todo { .. }) { hold_start(text) } else { text };
+        let text = pic.unwrap_or(text);
         match &b.kind {
             BlockKind::Text => nested(self, text),
             BlockKind::Heading { level, .. } => nested(self, format!("{} {text}", "#".repeat((*level).clamp(1, 6) as usize))),
@@ -2012,6 +2019,31 @@ mod tests {
         }).collect();
         assert_eq!(imgs, [(base.join("img").join("a b.png"), Some(240.)), (PathBuf::from("https://file.oss/image.png"), None)]);
         assert_eq!(preserved(src, |_| {}), src);
+    }
+
+    /// An item that is only a picture (`- ![](…)`, as Typora shows one) holds
+    /// that picture, and is written back on the item's line.
+    #[test]
+    fn list_items_of_one_picture() {
+        let src = "- step\n  - ![用例 1](./assets/a%20b.png)\n  - <img src=\"b.png\" width=\"240\">\n1. ![x](c.png)\n    - more\n- [ ] ![](d.png)\n- ![a](e.png) and words\n";
+        let base = Path::new(if cfg!(windows) { "C:/notes" } else { "/notes" });
+        let doc = parse_file(src, "t", Some(base));
+        let pic = |b: &Block| match b.children.first().map(|c| &c.kind) { Some(BlockKind::Image { src, width, caption, .. }) if b.text.is_empty() => Some((PathBuf::from(src), *width, caption.clone())), _ => None };
+        let step = &doc.blocks[0];
+        assert_eq!(pic(&step.children[0]), Some((base.join("assets").join("a b.png"), None, Some("用例 1".into()))));
+        assert_eq!(pic(&step.children[1]), Some((base.join("b.png"), Some(240.), None)));
+        assert_eq!(pic(&doc.blocks[1]).map(|p| p.0), Some(base.join("c.png")));
+        assert!(matches!(doc.blocks[1].children[1].kind, BlockKind::Bullet), "{:?}", doc.blocks[1]);
+        assert!(matches!(doc.blocks[2].kind, BlockKind::Todo { done: false }) && pic(&doc.blocks[2]).is_some());
+        // A picture among words stays words.
+        assert!(doc.blocks[3].text.text.contains("![a](e.png)") && doc.blocks[3].children.is_empty());
+        // Untouched: byte for byte. Written fresh: the picture on the item's line, and the same again.
+        assert_eq!(preserved(src, |_| {}), src);
+        let out = write_file(&doc, "", Some(base));
+        assert!(out.contains("    - ![用例 1](assets/a%20b.png)\n") && out.contains("1. ![x](c.png)\n    - more\n") && out.contains("- [ ] ![](d.png)\n"), "{out}");
+        assert_eq!(write_file(&parse_file(&out, "t", Some(base)), "", Some(base)), out);
+        // Pasted, it stays words, as a lone `![](…)` does.
+        assert!(crate::paste::markdown_to_blocks("- ![x](c.png)", crate::paste::Off::default())[0].children.is_empty());
     }
 
     /// Only what changed is rewritten: other blocks keep their own syntax

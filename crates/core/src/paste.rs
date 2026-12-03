@@ -1117,7 +1117,11 @@ fn md_blocks(lines: &[&str], off: Off, mut spans: Option<&mut Vec<(usize, usize)
                     }
                 },
             };
-            out.push(Block::new(kind, md_inline(text.trim())).with_children(md_blocks(&sub, off, None)));
+            // In a file, an item that is only a picture (`- ![](a.png)`) holds that picture as its first child.
+            let kids = md_blocks(&sub, off, None);
+            let pic = off.file && (image_line(text.trim()).is_some() || html_image_line(text.trim()).is_some());
+            let (text, kids) = if pic { ("", md_blocks(&[text.trim()], off, None).into_iter().chain(kids).collect()) } else { (text, kids) };
+            out.push(Block::new(kind, md_inline(text.trim())).with_children(kids));
             last_list = true;
             i = j;
             continue;

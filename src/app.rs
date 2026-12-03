@@ -471,6 +471,9 @@ pub struct Workspace {
     pub on_top: bool,
     /// 专注模式 (the 「…」 menu, ⌘.): the document alone in the window; not remembered.
     pub focus_mode: crate::focus::Focus,
+    /// The pointer is on the header of a Markdown file's own window (`quiet_header`).
+    pub header_hover: bool,
+    pub header_reveal: crate::focus::Reveal,
     /// Last-frame bounds of the open submenu (clicks there keep the menu open).
     pub doc_sub_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub doc_info: Option<DocInfo>,
@@ -835,6 +838,8 @@ impl Workspace {
             doc_menu: false,
             on_top: false,
             focus_mode: Default::default(),
+            header_hover: false,
+            header_reveal: Default::default(),
             doc_sub: None,
             doc_sub_bounds: Rc::new(Cell::new(None)),
             doc_info: None,
@@ -2067,8 +2072,24 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A file from outside the library in a window of its own (opened from the Finder, 打开文件…).
+    fn own_file_window(&self) -> bool {
+        self.frame == crate::quick_note::Frame::Document
+            && self.current.as_ref().and_then(|id| self.entries.iter().find(|e| &e.id == id)).is_some_and(|e| e.meta.local())
+    }
+
+    /// A Markdown file on its own, sidebar closed: only the page's name, centred; the rest fades in
+    /// while the pointer, the keys or the 「…」 menu are there. Its opacity, `None` for the usual header.
+    fn quiet_header(&mut self, window: &mut Window, cx: &App) -> Option<f32> {
+        if self.sidebar_open || !self.own_file_window() { return None }
+        self.header_reveal.set(self.header_hover || self.doc_menu || self.parts.header.contains_focused(window, cx));
+        if self.header_reveal.moving() { window.request_animation_frame(); }
+        Some(self.header_reveal.opacity())
+    }
+
     /// `pane_w`: the width the header spans, to fold the breadcrumbs when narrow.
-    fn top_bar(&self, pane_w: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `quiet`: the controls' opacity in a Markdown file's own window (`quiet_header`).
+    fn top_bar(&self, pane_w: f32, quiet: Option<f32>, cx: &mut Context<Self>) -> impl IntoElement {
         let mut title = self
             .editor
             .as_ref()
@@ -2185,6 +2206,22 @@ impl Workspace {
         }
         let record_more = self.more_btn_bounds.clone();
         let doc_open = self.doc_menu;
+        let shown = quiet.unwrap_or(1.);
+        let title_el = div()
+            .id("top-title")
+            .min_w_0()
+            .text_size(px(crate::ui::CRUMB_SIZE))
+            .line_height(px(20.))
+            // the current page: `foreground`, the crumbs before it muted (`crate::ui::crumb_page`)
+            .text_color(crate::ui::crumb_page())
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(ui_text(title).optical())
+            // a 数据库 file has no title in its page: double-click its name here to rename it
+            .when(table_file, |d| d.no_drag().on_click(cx.listener(|w, ev: &ClickEvent, window, cx| if ev.click_count() >= 2 && let Some(id) = w.current.clone() { w.start_rename(&id, window, cx); })));
+        // Centred, it keeps clear of the traffic lights, the crumbs and the buttons on both sides alike.
+        let (inline_title, centred_title) = if quiet.is_some() { (None, Some(div().absolute().inset_0().px(px(left + 120.)).flex().items_center().justify_center().child(title_el))) } else { (Some(title_el), None) };
         div()
             .id("top-bar").relative()
             .h(px(HEADER_H))
@@ -2195,8 +2232,10 @@ impl Workspace {
             // Clear of the traffic lights, which sit over the note when the sidebar is closed.
             .pl(if self.sidebar_open { px(18.) } else { px(theme::TRAFFIC_LIGHTS_W) })
             .title_bar()
-            .when(!self.sidebar_open, |d| {
-                d.child(
+            .when(quiet.is_some(), |d| d.on_hover(cx.listener(|w, on: &bool, _, cx| { w.header_hover = *on; cx.notify(); })))
+            .children(centred_title)
+            .when(!self.sidebar_open && shown > 0., |d| {
+                d.child(div().flex().items_center().opacity(shown).child(
                     crate::design::Button::ghost("open-sidebar")
                         .no_drag()
                         .ml(px(4.))
@@ -2205,7 +2244,7 @@ impl Workspace {
                         .on_click(cx.listener(|w, _, _, cx| w.set_sidebar(true, cx))),
                 )
                 .when_some(pill, |d, p| d.child(div().ml(px(8.)).flex().child(p)))
-                .child(div().mx(px(12.)).child(divider()))
+                .child(div().mx(px(12.)).child(divider())))
             })
             .child(
                 div()
@@ -2225,22 +2264,8 @@ impl Workspace {
                             .items_center()
                             .text_size(px(crate::ui::CRUMB_SIZE))
                             .line_height(px(20.))
-                            .children(crumbs)
-                            .child(
-                                div()
-                                    .id("top-title")
-                                    .min_w_0()
-                                    .text_size(px(crate::ui::CRUMB_SIZE))
-                                    .line_height(px(20.))
-                                    // the current page: `foreground`, the crumbs before it muted (`crate::ui::crumb_page`)
-                                    .text_color(crate::ui::crumb_page())
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(ui_text(title).optical())
-                                    // a 数据库 file has no title in its page: double-click its name here to rename it
-                                    .when(table_file, |d| d.no_drag().on_click(cx.listener(|w, ev: &ClickEvent, window, cx| if ev.click_count() >= 2 && let Some(id) = w.current.clone() { w.start_rename(&id, window, cx); }))),
-                            ),
+                            .when(shown > 0., |d| d.child(div().min_w_0().flex().items_center().opacity(shown).children(crumbs)))
+                            .children(inline_title),
 
                     )
                     .when_some(save_error, |d, error| d.child(
@@ -2249,12 +2274,13 @@ impl Workspace {
                     )),
             )
             .child(div().flex_1().min_w(px(16.)))
-            .child(
+            .when(shown > 0., |d| d.child(
                 // + · 搜索 · …: "…" and 搜索 sit where a folder page's do, "+" first as there
                 div().gap(px(HEADER_ACTIONS_GAP))
                     .h(px(HEADER_ACTIONS_H)).flex_none()
                     .flex()
                     .items_center()
+                    .opacity(shown)
                     .child(
                         // Straight to a new document: no 新建 menu, as 导入 is rare.
                         seg("doc-new", "plus").tip(crate::settings::tr("新建文档", "New document"), None).on_click(cx.listener(|w, _, window, cx| w.new_doc(window, cx))),
@@ -2289,7 +2315,7 @@ impl Workspace {
                                 }))),
                         )
                     }).into_any_element()
-            )
+            ))
     }
 }
 
@@ -2361,6 +2387,9 @@ impl Render for Workspace {
         }
         self.sidebar_was_open = self.sidebar_open;
         self.sync_focus(window, cx);
+        let quiet = if self.view == View::Doc && !self.focus_mode.on() { self.quiet_header(window, cx) } else { None };
+        let gutter_only = self.own_file_window();
+        if let Some(ed) = &self.editor && ed.read(cx).gutter_only != gutter_only { ed.update(cx, |e, cx| { e.gutter_only = gutter_only; cx.notify(); }); }
         let sidebar = if self.sidebar_open { Some(if matches!(self.view, View::Settings | View::Trash) { self.render_settings_sidebar(window, cx) } else { self.render_sidebar(window, cx) }) } else { None };
         let row_menu = self.render_row_menu(window, cx);
         let resize = self.sidebar_open.then(|| self.render_resize_handle(window, cx));
@@ -2393,7 +2422,7 @@ impl Render for Workspace {
                 .h_full()
                 .flex()
                 .flex_col()
-                .child(if self.focus_mode.on() { self.focus_bar(cx) } else { crate::regions::part(div().flex_none(), &self.parts.header, &self.focus).child(self.top_bar(f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }, cx)).into_any_element() })
+                .child(if self.focus_mode.on() { self.focus_bar(cx) } else { crate::regions::part(div().flex_none(), &self.parts.header, &self.focus).child(self.top_bar(f32::from(window.viewport_size().width) - if self.sidebar_open { self.sidebar_w(window) } else { 0. }, quiet, cx)).into_any_element() })
                 .children(self.render_history_banner(cx))
                 .child(
                     div()

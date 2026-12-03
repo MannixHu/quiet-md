@@ -37,20 +37,51 @@ const SLIDE: Duration = Duration::from_millis(150);
 /// What the window showed before, to put back on leaving.
 struct Saved { sidebar_open: bool, sidebar_auto_hidden: bool }
 
+/// Controls that fade in while the pointer is on their strip and out a moment after it leaves:
+/// 专注模式's top strip, and the header of a Markdown file opened on its own (`Workspace::quiet_header`).
+pub struct Reveal {
+    on: bool,
+    /// The opacity when `on` last changed, and when its fade starts.
+    from: f32,
+    since: Instant,
+}
+impl Default for Reveal {
+    fn default() -> Self { Reveal { on: false, from: 0., since: Instant::now() } }
+}
+impl Reveal {
+    /// 0 (gone) to 1. 动画 › 丰富 fades them; 克制 shows and hides at once.
+    pub fn opacity(&self) -> f32 {
+        let target = if self.on { 1. } else { 0. };
+        let now = Instant::now();
+        if now < self.since { return self.from }
+        if !crate::settings::motion_high() { return target }
+        let t = ((now - self.since).as_secs_f32() / if self.on { FADE_IN } else { FADE_OUT }).min(1.);
+        let e = 1. - (1. - t) * (1. - t);
+        self.from + (target - self.from) * e
+    }
+    pub fn moving(&self) -> bool {
+        let fade = if crate::settings::motion_high() { if self.on { FADE_IN } else { FADE_OUT } } else { 0. };
+        Instant::now() < self.since + Duration::from_secs_f32(fade)
+    }
+    pub fn set(&mut self, on: bool) {
+        if on == self.on { return }
+        self.from = self.opacity();
+        self.on = on;
+        self.since = if on { Instant::now() } else { Instant::now() + LINGER };
+    }
+}
+
 /// A window's 专注模式 and its top strip's fade.
 pub struct Focus {
     saved: Option<Saved>,
     /// The menu's switch was clicked and is sliding on; 专注模式 starts when it is there.
     pending: bool,
-    reveal: bool,
-    /// The strip's opacity when `reveal` last changed, and when its fade starts.
-    from: f32,
-    since: Instant,
+    strip: Reveal,
     /// The traffic lights' alpha last given to AppKit.
     lights: std::cell::Cell<f32>,
 }
 impl Default for Focus {
-    fn default() -> Self { Focus { saved: None, pending: false, reveal: false, from: 0., since: Instant::now(), lights: std::cell::Cell::new(1.) } }
+    fn default() -> Self { Focus { saved: None, pending: false, strip: Reveal::default(), lights: std::cell::Cell::new(1.) } }
 }
 impl Focus {
     pub fn on(&self) -> bool { self.saved.is_some() }
@@ -58,26 +89,10 @@ impl Focus {
     pub fn sidebar_before(&self) -> Option<bool> { self.saved.as_ref().map(|s| s.sidebar_open || s.sidebar_auto_hidden) }
     /// What the 「…」 menu's switch shows: on, or sliding there.
     pub fn switch(&self) -> bool { self.on() || self.pending }
-    /// The strip's controls, 0 (gone) to 1. 动画 › 丰富 fades them; 克制 shows and hides at once.
-    pub fn opacity(&self) -> f32 {
-        let target = if self.reveal { 1. } else { 0. };
-        let now = Instant::now();
-        if now < self.since { return self.from }
-        if !crate::settings::motion_high() { return target }
-        let t = ((now - self.since).as_secs_f32() / if self.reveal { FADE_IN } else { FADE_OUT }).min(1.);
-        let e = 1. - (1. - t) * (1. - t);
-        self.from + (target - self.from) * e
-    }
-    fn moving(&self) -> bool {
-        let fade = if crate::settings::motion_high() { if self.reveal { FADE_IN } else { FADE_OUT } } else { 0. };
-        Instant::now() < self.since + Duration::from_secs_f32(fade)
-    }
-    pub fn set_reveal(&mut self, on: bool) {
-        if on == self.reveal { return }
-        self.from = self.opacity();
-        self.reveal = on;
-        self.since = if on { Instant::now() } else { Instant::now() + LINGER };
-    }
+    /// The strip's controls, 0 (gone) to 1.
+    pub fn opacity(&self) -> f32 { self.strip.opacity() }
+    fn moving(&self) -> bool { self.strip.moving() }
+    pub fn set_reveal(&mut self, on: bool) { self.strip.set(on) }
 }
 
 /// Where the traffic lights sit: the middle of the header row (`HEADER_H`), 20pt in.
@@ -143,8 +158,7 @@ impl Workspace {
         self.doc_menu = false;
         self.doc_sub = None;
         self.focus_mode.saved = Some(Saved { sidebar_open: self.sidebar_open, sidebar_auto_hidden: self.sidebar_auto_hidden });
-        self.focus_mode.reveal = false;
-        self.focus_mode.from = 0.;
+        self.focus_mode.strip = Reveal::default();
         self.sidebar_open = false;
         self.sidebar_auto_hidden = false;
         if let Some(ed) = &self.editor { ed.update(cx, |e, cx| { e.focus_mode = true; cx.notify(); }); }
@@ -155,7 +169,7 @@ impl Workspace {
         let Some(saved) = self.focus_mode.saved.take() else { return };
         self.sidebar_open = saved.sidebar_open;
         self.sidebar_auto_hidden = saved.sidebar_auto_hidden;
-        self.focus_mode.reveal = false;
+        self.focus_mode.strip = Reveal::default();
         self.focus_mode.lights.set(1.);
         lights(window, 1.);
         if let Some(ed) = &self.editor { ed.update(cx, |e, cx| { e.focus_mode = false; cx.notify(); }); }

@@ -216,6 +216,10 @@ pub struct Editor {
     pub hover_clipped: bool,
     /// An edit since the pointer last moved: the hover handle hides until it moves.
     pub typing: bool,
+    /// A Markdown file in a window of its own: the handle shows only while the pointer is in the
+    /// column left of the hovered block's text (`in_gutter`), not over the text itself.
+    pub gutter_only: bool,
+    pub in_gutter: bool,
     /// Blocks that can show the hover handle (set during render).
     pub handle_targets: Vec<BlockId>,
     /// Painted bounds of the callout bar and its colour panel (last frame).
@@ -503,6 +507,8 @@ impl Editor {
             hover: None,
             hover_clipped: false,
             typing: false,
+            gutter_only: false,
+            in_gutter: false,
             handle_targets: vec![],
             callout_zone: Rc::default(),
             caret_visible: true,
@@ -2963,19 +2969,25 @@ impl Editor {
         }
         let best = {
             let bb = self.block_bounds.borrow();
-            let mut best: Option<(f32, BlockId)> = None;
+            let mut best: Option<(f32, BlockId, Pixels)> = None;
             for id in &self.handle_targets {
                 let Some(b) = bb.get(id) else { continue };
                 let ext = Bounds::from_corners(point(b.left() - px(60.), b.top()), b.bottom_right());
                 if ext.contains(&p) {
                     let area = f32::from(b.size.width) * f32::from(b.size.height);
-                    if best.is_none_or(|(a, _)| area < a) {
-                        best = Some((area, *id));
+                    if best.is_none_or(|(a, _, _)| area < a) {
+                        best = Some((area, *id, b.left()));
                     }
                 }
             }
-            best.map(|(_, id)| id)
+            best.map(|(_, id, left)| (id, left))
         };
+        // Off every block (on the way to a handle that sticks out past the column) it stays as it was.
+        if let Some((_, left)) = best && (p.x < left) != self.in_gutter {
+            self.in_gutter = p.x < left;
+            if self.gutter_only { cx.notify(); }
+        }
+        let best = best.map(|(id, _)| id);
         if best.is_some() && best != self.hover {
             self.hover = best;
             cx.notify();

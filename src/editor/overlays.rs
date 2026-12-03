@@ -355,7 +355,7 @@ impl Editor {
             // to drag anything.
             Some(Menu::Ctx { .. }) => None,
             Some(Menu::Block { block, .. }) | Some(Menu::Add { block, .. }) => Some(*block),
-            _ => self.hover.filter(|_| !self.hover_clipped && !self.typing),
+            _ => self.hover.filter(|_| !self.hover_clipped && !self.typing && (!self.gutter_only || self.in_gutter)),
         }
     }
 

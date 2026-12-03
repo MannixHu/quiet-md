@@ -80,7 +80,7 @@ impl Workspace {
         if let Some(id) = last {
             if outside {
                 // This window is being updated: the others are looked through once it is done.
-                let opener = self.opener(window);
+                let opener = self.file_opener(window);
                 cx.defer(move |cx| {
                     // The unseen window may show this page itself (the last one read, reopened):
                     // it is going, so the page gets a window of its own regardless.
@@ -92,6 +92,11 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A Markdown file from outside the library is one page: its window takes the opener's size, its sidebar closed.
+    fn file_opener(&self, window: &Window) -> Option<crate::quick_note::Opener> {
+        self.opener(window).map(|o| crate::quick_note::Opener { sidebar: None, ..o })
+    }
+
     /// An attachment Quiet edits (`opens_here`): opened where it is like
     /// 打开文件…, in a window of its own, or the window already showing it.
     pub(crate) fn open_in_own_window(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
@@ -100,7 +105,7 @@ impl Workspace {
                 self.entries.set(self.store.list());
                 self.sort();
                 // This window is being updated: the others are looked through once it is done.
-                let opener = self.opener(window);
+                let opener = self.file_opener(window);
                 cx.defer(move |cx| crate::quick_note::show_document(id, opener, cx));
             }
             Err(e) => self.show_toast_with(crate::design::Toast::new(ToastKind::Error, tr("打开文件失败", "Opening the file failed")).description(crate::settings::diagnostic(&e.to_string())), cx),

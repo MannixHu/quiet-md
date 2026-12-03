@@ -7,7 +7,8 @@
 use crate::model::*;
 use crate::palette::Rgba;
 use std::fmt::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use crate::vfs::PathExt as _;
 
 /// `blocks` as an HTML fragment. Local images are inlined as data URIs:
 /// a web page cannot read a `file:` URL.
@@ -161,7 +162,7 @@ fn image_url(src: &str, dir: &Path) -> Option<String> {
     if src.starts_with("http://") || src.starts_with("https://") || src.starts_with("data:image/") {
         return Some(src.to_string());
     }
-    let path = crate::store::export_path_in(dir, src)?;
+    let path = picture_path(dir, src)?;
     if let Some((bytes, mime)) = crate::store::read_bounded(&path, INLINE_IMAGE).ok().and_then(|b| crate::data_images::image_mime(&b).map(|m| (b, m))) {
         return Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)));
     }
@@ -172,6 +173,15 @@ fn image_url(src: &str, dir: &Path) -> Option<String> {
         _ => format!("%{c:02X}"),
     }).collect();
     Some(if enc.starts_with('/') { format!("file://{enc}") } else { format!("file:///{enc}") })
+}
+
+/// A picture's file as the page shows it: in the library, or where an absolute `src` says, as a
+/// Markdown file opened from outside the library keeps the pictures beside it (`markdown::parse_file`).
+fn picture_path(dir: &Path, src: &str) -> Option<PathBuf> {
+    crate::store::export_path_in(dir, src).or_else(|| {
+        let p = crate::markdown::file_url(src).unwrap_or_else(|| PathBuf::from(src));
+        (p.fs_is_absolute() && p.fs_is_file()).then_some(p)
+    })
 }
 
 /// A copy that is only pictures (empty lines aside): the first library picture's bytes and MIME
@@ -186,7 +196,7 @@ pub fn picture_only(blocks: &[Block], dir: &Path) -> Option<(Vec<u8>, &'static s
             _ => return None,
         }
     }
-    let path = crate::store::export_path_in(dir, first?)?;
+    let path = picture_path(dir, first?)?;
     let bytes = crate::store::read_bounded(&path, INLINE_IMAGE).ok()?;
     let mime = crate::data_images::image_mime(&bytes)?;
     Some((bytes, mime))
@@ -331,6 +341,15 @@ mod tests {
         assert!(picture_only(&[img(".assets/a.png"), Block::text("words")], &dir).is_none());
         assert!(picture_only(&[img(".assets/missing.png")], &dir).is_none());
         assert!(picture_only(&[], &dir).is_none());
+        // a Markdown file's own picture, outside the library by absolute path; only image bytes go
+        let beside = std::env::temp_dir().join(format!("clip-pic-md-{}", std::process::id()));
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(beside.join("b.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+        std::fs::write(beside.join("notes.txt"), b"secret").unwrap();
+        let abs = |n: &str| beside.join(n).to_string_lossy().into_owned();
+        assert_eq!(picture_only(&[img(&abs("b.png"))], &dir).map(|(_, m)| m), Some("image/png"));
+        assert!(picture_only(&[img(&abs("notes.txt"))], &dir).is_none());
+        let _ = std::fs::remove_dir_all(&beside);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

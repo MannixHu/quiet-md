@@ -1677,6 +1677,7 @@ impl Editor {
         // Sets the margins `sync_items` keys on.
         self.update_catalogue(window);
         let catalogue = self.render_catalogue(window, cx);
+        let catalogue_drag = self.catalogue_drag_layer(cx);
         // Reads last frame's bar segments.
         self.table_autoscroll(window);
         self.block_autoscroll(window);
@@ -1985,6 +1986,7 @@ impl Editor {
             .child(self.page_scrollbar())
             .children(file_line)
             .children(catalogue)
+            .children(catalogue_drag)
             .children(overlays)
             .children(col_overlay)
             .children(table_overlay)

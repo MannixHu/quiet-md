@@ -21,10 +21,10 @@ const UNFOLD: f32 = 236.5;
 const CAT_MIN: f32 = 88.;
 /// The measured width is rounded up to this step, so typing in a heading seldom changes the layout.
 const CAT_STEP: f32 = 20.;
+/// The widest an outline can be dragged.
+const CAT_MAX: f32 = 480.;
 /// EDITOR_MIN_EXTRUDING_WIDTH: the narrowest full-width text column beside a pinned catalogue.
 const EDITOR_MIN: f32 = 520.;
-/// RESPONSE_MAX.
-const RESPONSE_MAX: f32 = 265.;
 /// Catalogue padding-top; the pin row (PIN_HEIGHT 40) sits below it.
 const CAT_TOP: f32 = 54.;
 const PIN_H: f32 = 40.;
@@ -84,6 +84,12 @@ pub fn page_layout(o: f32, max: Option<f32>, cat: Option<f32>, pinned: bool) -> 
 /// An outline `w` wide (rows whole), clamped and rounded up to a step.
 fn cat_width(w: f32) -> f32 {
     ((w / CAT_STEP).ceil() * CAT_STEP).clamp(CAT_MIN, UNFOLD)
+}
+
+/// The outline's width set by hand, for every document (0: as wide as its headings).
+fn save_outline_width(w: f32) {
+    let mut p = crate::settings::prefs();
+    if p.outline_width != w { p.outline_width = w; let _ = crate::settings::save(&p); }
 }
 
 /// One catalogue row.
@@ -192,7 +198,7 @@ impl Editor {
     /// a pinned catalogue (nor nearer to it than that margin).
     pub(super) fn bleed(&self) -> (f32, f32) {
         let l = match self.layout.cat {
-            CatMode::Pinned(u) => self.layout.ml - PAD - u.min(RESPONSE_MAX),
+            CatMode::Pinned(u) => self.layout.ml - PAD - u,
             _ => self.layout.ml - PAD,
         };
         (l.max(0.), (self.layout.mr - PAD).max(0.))
@@ -209,9 +215,11 @@ impl Editor {
             self.cat_width = (Some(key), self.measure_catalogue(window));
         }
         let o = f32::from(self.pane_size().width);
+        let p = crate::settings::prefs();
+        self.cat_shown_w = match self.cat_drag { Some((_, _, w)) => w, None if p.outline_width > 0. => p.outline_width, None => self.cat_width.1 };
         // 外观 › 文档大纲 off, or 专注模式: as a document without headings, no outline and no button
-        let shown = !crate::settings::prefs().hide_outline && !self.focus_mode && !self.cat_entries.is_empty();
-        self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_width.1), self.cat_pinned);
+        let shown = !p.hide_outline && !self.focus_mode && !self.cat_entries.is_empty();
+        self.layout = page_layout(o, self.column_max(), shown.then_some(self.cat_shown_w), self.cat_pinned);
     }
 
     /// The outline's width with every row whole (semibold, as the current row
@@ -332,8 +340,8 @@ impl Editor {
 
         let pane = self.pane_size();
         let list_w = match mode {
-            CatMode::Pinned(u) => Some(u.min(RESPONSE_MAX) - 4.),
-            CatMode::Forced => Some(self.cat_width.1.min(f32::from(pane.width) - 2. * FLOAT_X) - 4.),
+            CatMode::Pinned(u) => Some(u - 4.),
+            CatMode::Forced => Some(self.cat_shown_w.min(f32::from(pane.width) - 2. * FLOAT_X) - 4.),
             _ => None,
         };
         // Below the cover while it is in view.
@@ -359,8 +367,45 @@ impl Editor {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(pin)
                 .children(body)
+                .when(list_w.is_some(), |d| d.child(self.catalogue_grip(cx)))
                 .into_any_element(),
         )
+    }
+
+    /// The outline's right edge, dragged to widen it as the sidebar's is; a double click goes back
+    /// to as wide as its headings.
+    fn catalogue_grip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let dragging = self.cat_drag.is_some();
+        div().id("cat-resize").absolute().top(px(PIN_H)).bottom_0().right(px(-6.)).w(px(12.))
+            .group("cat-resize").cursor(CursorStyle::ResizeLeftRight)
+            .child(div().absolute().top_0().bottom_0().left(px(5.)).w(px(2.)).rounded(px(1.))
+                .when(dragging, |d| d.bg(Theme::primary())).group_hover("cat-resize", |s| s.bg(Theme::primary())))
+            .on_mouse_down(MouseButton::Left, cx.listener(|ed, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                if ev.click_count >= 2 { ed.cat_drag = None; save_outline_width(0.); } else { ed.cat_drag = Some((ev.position.x, ed.cat_shown_w, ed.cat_shown_w)); }
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// While the outline's edge is dragged: a layer over the page that keeps the resize pointer
+    /// and follows the mouse; the width is kept on release.
+    pub(super) fn catalogue_drag_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.cat_drag?;
+        let end = |ed: &mut Editor, cx: &mut Context<Editor>| {
+            if let Some((_, _, w)) = ed.cat_drag.take() { save_outline_width(w); }
+            cx.notify();
+        };
+        Some(deferred(div().id("cat-resize-overlay").absolute().inset_0().occlude().cursor(CursorStyle::ResizeLeftRight)
+            .on_mouse_move(cx.listener(move |ed, ev: &MouseMoveEvent, _, cx| {
+                // The release can land before this layer exists.
+                if ev.pressed_button != Some(MouseButton::Left) { return end(ed, cx) }
+                if let Some((x, from, w)) = &mut ed.cat_drag { *w = (*from + f32::from(ev.position.x - *x)).clamp(CAT_MIN, CAT_MAX); }
+                cx.notify();
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(move |ed, _, _, cx| end(ed, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(move |ed, _, _, cx| end(ed, cx))))
+            .with_priority(4).into_any_element())
     }
 
     fn catalogue_list(&mut self, width: f32, max_h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

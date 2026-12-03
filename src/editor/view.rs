@@ -292,6 +292,10 @@ pub struct Editor {
     pub(super) cat_generation: Option<u64>,
     /// The outline's measured width, and the generation and UI font it was measured for.
     pub(super) cat_width: (Option<(u64, &'static str)>, f32),
+    /// The outline's width this frame: dragged, set by hand, or measured.
+    pub(super) cat_shown_w: f32,
+    /// Its right edge being dragged: the press's x, the width then and now.
+    pub(super) cat_drag: Option<(Pixels, f32, f32)>,
     /// Headings folded in the catalogue only.
     pub(super) cat_collapsed: std::collections::HashSet<BlockId>,
     pub(super) cat_active: Option<BlockId>,
@@ -554,6 +558,8 @@ impl Editor {
             cat_entries: Rc::default(),
             cat_generation: None,
             cat_width: (None, 0.),
+            cat_shown_w: 0.,
+            cat_drag: None,
             cat_collapsed: Default::default(),
             cat_active: None,
             cat_shown_active: None,
